@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Unfollow Non-Followers for X",
   "short_name": "XUnfollow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Open-source: find and unfollow X (Twitter) accounts that don't follow you back. Uses X's own web API — no DOM scraping, no servers.",
   "icons": {
     "16": "icons/16.png",
