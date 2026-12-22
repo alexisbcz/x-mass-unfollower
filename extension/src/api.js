@@ -205,7 +205,13 @@
       method: 'POST', credentials: 'include', body,
       headers: headers({ 'content-type': 'application/x-www-form-urlencoded' }),
     });
-    if (!res.ok) throw await failure(res);
+    if (!res.ok) {
+      const err = await failure(res);
+      // Deleted/deactivated accounts answer 404 code 34, the same as a dead endpoint would,
+      // so ask X about the account itself before calling it gone.
+      if (err.status === 404) err.gone = await isMissing(userId);
+      throw err;
+    }
     const j = await res.json().catch(() => ({}));
     return { user: j, rate: rateInfo(res) };
   }
@@ -220,6 +226,11 @@
     return Boolean(j?.relationship?.source?.following);
   }
 
+  // True only when X explicitly says the account doesn't exist (code 50 = user not found).
+  async function isMissing(targetId) {
+    try { await isFollowing(targetId); return false; } catch (e) { return e.code === 50; }
+  }
+
   /** Retry transient errors with exponential backoff; sleep through rate limits. */
   async function withRetry(fn, { onWait, signal, tries = 6 } = {}) {
     let delay = 15e3;
@@ -227,7 +238,7 @@
       try {
         return await fn();
       } catch (e) {
-        if (e.name === 'AbortError' || e.fatal) throw e;
+        if (e.name === 'AbortError' || e.fatal || e.gone) throw e;
         if (e.retryAt) {
           const ms = Math.max(5e3, e.retryAt - Date.now());
           onWait?.(ms, 'Rate limited by X');

@@ -47,7 +47,7 @@
     uid = API.viewerId();
     let raw = {};
     try { raw = (await idb('readonly', (st) => st.get('v1:' + uid))) || {}; } catch (e) { console.warn('[XMU] load failed', e); }
-    S = { users: [], scannedAt: 0, keep: [], done: {}, history: [], ...raw, settings: { ...DEFAULTS, ...(raw.settings || {}) } };
+    S = { users: [], scannedAt: 0, keep: [], done: {}, gone: {}, history: [], ...raw, settings: { ...DEFAULTS, ...(raw.settings || {}) } };
   }
   let saving = null, saveAgain = false;
   function save() {
@@ -214,18 +214,20 @@
   function status(msg, cls = '') { els.status.textContent = msg; els.status.className = 'status ' + cls; }
   function progress(frac) { els.bar.firstChild.style.width = Math.max(0, Math.min(1, frac)) * 100 + '%'; }
 
+  // Out of the running: already unfollowed, or the account no longer exists.
+  function isOut(u) { return !!(S.done[u.id] || S.gone[u.id]); }
   function autoKept(u) {
     return (S.settings.skipVerified && u.verified) || (S.settings.minFollowersKeep > 0 && u.followers >= S.settings.minFollowersKeep);
   }
   function isKept(u, ks = keepSet()) { return ks.has(u.id) || autoKept(u); }
   // Candidates = not following you, not unfollowed yet, not kept.
-  function candidates() { const ks = keepSet(); return S.users.filter((u) => !u.followsYou && !S.done[u.id] && !isKept(u, ks)); }
+  function candidates() { const ks = keepSet(); return S.users.filter((u) => !u.followsYou && !isOut(u) && !isKept(u, ks)); }
 
   function visibleUsers() {
     const ks = keepSet();
     let list = S.users.filter((u) => {
-      if (filter.view === 'non') return !u.followsYou && !S.done[u.id] && !isKept(u, ks);
-      if (filter.view === 'kept') return isKept(u, ks) && !S.done[u.id];
+      if (filter.view === 'non') return !u.followsYou && !isOut(u) && !isKept(u, ks);
+      if (filter.view === 'kept') return isKept(u, ks) && !isOut(u);
       if (filter.view === 'done') return !!S.done[u.id];
       return true;
     });
@@ -242,7 +244,7 @@
     const ks = keepSet();
     const list = visibleUsers();
     els.st_following.textContent = S.users.length ? fmt(S.users.length) : '–';
-    els.st_non.textContent = S.users.length ? fmt(S.users.filter((u) => !u.followsYou && !S.done[u.id]).length) : '–';
+    els.st_non.textContent = S.users.length ? fmt(S.users.filter((u) => !u.followsYou && !isOut(u)).length) : '–';
     els.st_sel.textContent = fmt(selected.size);
     els.st_day.textContent = fmt(last24h());
     for (const k of ['non', 'kept', 'done', 'all']) els['tab_' + k].className = filter.view === k ? 'on' : '';
@@ -270,12 +272,13 @@
     const done = !!S.done[u.id];
     const kept = isKept(u, ks);
     return h('div', { class: 'u' + (done ? ' done' : '') + (kept ? ' kept' : ''), 'data-id': u.id },
-      h('input', { type: 'checkbox', checked: selected.has(u.id), disabled: done || kept || u.followsYou, 'aria-label': 'Select @' + u.handle }),
+      h('input', { type: 'checkbox', checked: selected.has(u.id), disabled: isOut(u) || kept || u.followsYou, 'aria-label': 'Select @' + u.handle }),
       h('img', { src: u.avatar || '', alt: '', loading: 'lazy', referrerPolicy: 'no-referrer' }),
       h('div', { class: 'n' },
         h('a', { href: '/' + u.handle, target: '_blank', rel: 'noopener' }, u.name || u.handle, u.verified ? h('span', { class: 'badge', title: 'Verified' }, ' ✓') : null),
         h('small', {}, '@' + u.handle + ' · ' + fmt(u.followers) + ' followers' + (u.protected ? ' · 🔒' : ''))),
       done ? h('span', { class: 'tag x' }, 'unfollowed')
+        : S.gone[u.id] ? h('span', { class: 'tag' }, 'account gone')
         : u.followsYou ? h('span', { class: 'tag' }, 'follows you')
         : h('button', { class: 'sm', 'data-keep': u.id, title: kept && !ks.has(u.id) ? 'Auto-kept by your settings' : '', disabled: kept && !ks.has(u.id) }, kept ? 'Kept' : 'Keep'));
   }
@@ -298,7 +301,7 @@
   function selectVisible(on) {
     const ks = keepSet();
     for (const u of visibleUsers()) {
-      if (on && !u.followsYou && !S.done[u.id] && !isKept(u, ks)) selected.add(u.id);
+      if (on && !u.followsYou && !isOut(u) && !isKept(u, ks)) selected.add(u.id);
       if (!on) selected.delete(u.id);
     }
     render();
@@ -355,6 +358,7 @@
       // Anything previously unfollowed that shows up again was re-followed by you: clear its "done" mark.
       const ids = new Set(users.map((u) => u.id));
       for (const id of Object.keys(S.done)) if (ids.has(id)) delete S.done[id];
+      S.gone = {}; // deactivated accounts can come back; a fresh scan is the truth
       S.users = users; S.scannedAt = Date.now();
       selected = new Set(candidates().map((u) => u.id));
       save();
@@ -376,7 +380,7 @@
     const byId = new Map(S.users.map((u) => [u.id, u]));
     for (const id of [...selected]) {
       const u = byId.get(id);
-      if (u && !S.done[u.id] && !u.followsYou && !isKept(u, ks)) yield u;
+      if (u && !isOut(u) && !u.followsYou && !isKept(u, ks)) yield u;
     }
   }
 
@@ -391,7 +395,7 @@
       S.users = [...byId.values()];
       log(`Fetched page ${pages} (${seen} accounts checked).`);
       const ks = keepSet();
-      for (const u of page) if (!u.followsYou && !S.done[u.id] && !isKept(u, ks)) yield u;
+      for (const u of page) if (!u.followsYou && !isOut(u) && !isKept(u, ks)) yield u;
     }
   }
 
@@ -425,6 +429,15 @@
             fails = 0;
           } catch (e) {
             if (e.name === 'AbortError' || e.fatal) throw e;
+            if (e.gone) {
+              S.gone[u.id] = Date.now(); selected.delete(u.id); save();
+              log(`Skipped @${u.handle}: account no longer exists.`);
+              els.st_sel.textContent = fmt(selected.size);
+              els.list.querySelector(`.u[data-id="${u.id}"]`)?.remove();
+              fails = 0;
+              await wait(1000, 'Pacing');
+              break;
+            }
             // 404/403 on a single user (deleted, suspended…) shouldn't kill the run.
             log(`Skipped @${u.handle}: ${e.message}`, 'err');
             if (++fails >= 5) throw new Error('5 failures in a row — stopping to protect your account.');
