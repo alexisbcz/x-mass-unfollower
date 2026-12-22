@@ -78,7 +78,7 @@ export function Overview() {
                 <Tag color="blue">Chrome MV3</Tag>
                 <Tag color="green">Open source · MIT</Tag>
                 <Tag color="purple">No servers</Tag>
-                <Tag color="gray">v1.0.0</Tag>
+                <Tag color="gray">v1.0.1</Tag>
               </div>
             </div>
           </div>
